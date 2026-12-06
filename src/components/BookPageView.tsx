@@ -200,6 +200,7 @@ export function BookPageView({
           isSpeaking={isSpeaking}
         />
         <div
+          data-no-swipe="true"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute inset-x-[15%] top-[39.5%] z-30 flex flex-col items-center"
@@ -211,7 +212,7 @@ export function BookPageView({
             placeholder="Write your name here..."
             aria-label="This book belongs to"
             maxLength={32}
-            className="w-full rounded-xl border border-stone-700/30 bg-[#faf6ed]/94 px-3 py-1.5 text-center font-display text-lg sm:text-xl italic text-stone-900 shadow-sm placeholder:text-stone-500/80 focus:border-stone-900 focus:bg-[#faf6ed] focus:outline-none backdrop-blur-[2px]"
+            className="w-full select-text rounded-xl border border-stone-700/30 bg-[#faf6ed]/94 px-3 py-1.5 text-center font-display text-lg sm:text-xl italic text-stone-900 shadow-sm placeholder:text-stone-500/80 focus:border-stone-900 focus:bg-[#faf6ed] focus:outline-none backdrop-blur-[2px]"
           />
         </div>
         {gutterOverlay}

@@ -686,6 +686,7 @@ export function SketchPadPage({
       {/* Plain Interactive Creation Zone framed inside the watercolor border */}
       <div
         ref={innerZoneRef}
+        data-no-swipe="true"
         className={`absolute inset-x-[13%] bottom-[13.5%] top-[18%] overflow-hidden rounded-2xl border transition-colors duration-500 ${
           config.nightSky
             ? 'border-indigo-300/30 bg-[#0f172a]/95 shadow-inner'
@@ -863,6 +864,7 @@ export function SketchPadPage({
 
       {/* Top Palette, Brushes, Sizes & Chapter Action Toolbar */}
       <div
+        data-no-swipe="true"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         className="absolute inset-x-[6%] top-[2.6%] z-20 flex flex-col gap-1 rounded-xl border border-stone-300/90 bg-[#faf6ed]/96 px-2 py-1.5 shadow-sm backdrop-blur-sm"
@@ -1163,6 +1165,7 @@ export function SketchPadPage({
       {/* Bottom Drag-and-Drop Pieces Tray (Zero visible scrollbar; scrollable via arrows, wheel, or swipe) */}
       {showCalmPieces && config.pieces.length > 0 && (
         <div
+          data-no-swipe="true"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute inset-x-[6%] bottom-[2.4%] z-20 flex items-center gap-1 rounded-xl border border-stone-300/90 bg-[#faf6ed]/96 px-1 py-1 shadow-md backdrop-blur-sm"
