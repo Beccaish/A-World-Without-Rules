@@ -1,26 +1,41 @@
 import {
   AlertCircle,
   BookMarked,
+  Check,
   ChevronLeft,
   ChevronRight,
+  CloudDownload,
   Headphones,
   Loader2,
   Pause,
   Play,
+  Smartphone,
   Sparkles,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Book3D, requestBookFlip} from './components/Book3D';
+import {OfflineManagerModal} from './components/OfflineManagerModal';
 import {BOOK_SPREADS, BookPage, CHAPTER_INDEX} from './data/bookContent';
+import {
+  clearOfflineVoiceCache,
+  downloadBookForOffline,
+  getAllBookImages,
+  getAllNarratablePages,
+  getOfflineSnapshotStatus,
+  OfflineProgress,
+} from './utils/offlineStore';
 import {
   getNarratablePagesForSpread,
   useNarration,
   VoiceId,
 } from './utils/useNarration';
+import {useOnlineStatus} from './utils/useOnlineStatus';
+import {usePWAInstall} from './utils/usePWAInstall';
 
 export default function App() {
   const [spreadIndex, setSpreadIndex] = useState(0);
@@ -28,7 +43,64 @@ export default function App() {
   const [autoTurn, setAutoTurn] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [chaptersOpen, setChaptersOpen] = useState(false);
+  const [offlineModalOpen, setOfflineModalOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+
+  const isOnline = useOnlineStatus();
+  const {isInstallable, isInstalled, install} = usePWAInstall();
+  const [isDownloadingOffline, setIsDownloadingOffline] = useState(false);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const [offlineProgress, setOfflineProgress] = useState<OfflineProgress>(() => ({
+    phase: 'idle',
+    bookCachedCount: 0,
+    bookTotalCount: getAllBookImages().length,
+    voiceCachedCount: 0,
+    voiceTotalCount: getAllNarratablePages().length,
+  }));
+
+  const refreshOfflineStatus = useCallback(async () => {
+    const snap = await getOfflineSnapshotStatus(voice);
+    setOfflineProgress((prev) => ({
+      ...prev,
+      bookCachedCount: snap.bookCachedCount,
+      bookTotalCount: snap.bookTotalCount,
+      voiceCachedCount: snap.voiceCachedCount,
+      voiceTotalCount: snap.voiceTotalCount,
+    }));
+  }, [voice]);
+
+  useEffect(() => {
+    void refreshOfflineStatus();
+  }, [refreshOfflineStatus, offlineModalOpen]);
+
+  const handleStartOfflineDownload = useCallback(async () => {
+    if (isDownloadingOffline) return;
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setIsDownloadingOffline(true);
+
+    try {
+      await downloadBookForOffline({
+        voice,
+        signal: controller.signal,
+        onProgress: (p) => setOfflineProgress(p),
+      });
+    } finally {
+      setIsDownloadingOffline(false);
+      await refreshOfflineStatus();
+    }
+  }, [isDownloadingOffline, refreshOfflineStatus, voice]);
+
+  const handleCancelOfflineDownload = useCallback(() => {
+    downloadAbortRef.current?.abort();
+    setIsDownloadingOffline(false);
+  }, []);
+
+  const handleClearOfflineAudio = useCallback(async () => {
+    await clearOfflineVoiceCache();
+    await refreshOfflineStatus();
+  }, [refreshOfflineStatus]);
 
   const autoReadPendingSpreadRef = useRef<number | null>(null);
   const spreadIndexRef = useRef(spreadIndex);
@@ -197,6 +269,40 @@ export default function App() {
             ) : (
               <VolumeX className="h-4 w-4 opacity-60" />
             )}
+          </button>
+
+          {/* Direct Install Button when Chromium/Android install prompt is ready */}
+          {!isInstalled && isInstallable && (
+            <button
+              type="button"
+              onClick={() => void install()}
+              title="Install storybook app for offline use"
+              className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300/35 bg-amber-300/15 px-3 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-300/25"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-amber-300" />
+              <span>Install App</span>
+            </button>
+          )}
+
+          {/* Offline Download & Storage Trigger */}
+          <button
+            type="button"
+            onClick={() => setOfflineModalOpen(true)}
+            title="Download storybook, activities & voice for offline use"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-100/20 bg-black/30 px-2.5 sm:px-3 text-xs font-medium text-amber-50 transition-colors hover:bg-black/50"
+          >
+            {isDownloadingOffline ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
+            ) : offlineProgress.voiceTotalCount > 0 &&
+              offlineProgress.voiceCachedCount >=
+                offlineProgress.voiceTotalCount ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <CloudDownload className="h-3.5 w-3.5 text-amber-300" />
+            )}
+            <span className="hidden sm:inline">
+              {isDownloadingOffline ? 'Saving…' : 'Offline'}
+            </span>
           </button>
 
           {/* Chapters Drawer Trigger */}
@@ -406,6 +512,26 @@ export default function App() {
           Drag or click any page edge to flip · Move cursor across illustrations for depth parallax · Click any line to hear it read
         </p>
       </footer>
+
+      {/* Offline Connectivity Indicator */}
+      {!isOnline && (
+        <div className="fixed bottom-4 left-4 z-40 flex items-center gap-2 rounded-xl border border-amber-400/35 bg-[#2a1f19]/95 px-3 py-1.5 text-xs font-medium text-amber-100 shadow-lg backdrop-blur-md">
+          <WifiOff className="h-3.5 w-3.5 text-amber-300" />
+          <span>Offline Mode — Saved book, activities &amp; voice active</span>
+        </div>
+      )}
+
+      {/* Offline Download & App Install Modal */}
+      <OfflineManagerModal
+        open={offlineModalOpen}
+        onClose={() => setOfflineModalOpen(false)}
+        isOnline={isOnline}
+        offlineProgress={offlineProgress}
+        isDownloading={isDownloadingOffline}
+        onStartDownload={() => void handleStartOfflineDownload()}
+        onCancelDownload={handleCancelOfflineDownload}
+        onClearAudio={() => void handleClearOfflineAudio()}
+      />
     </div>
   );
 }

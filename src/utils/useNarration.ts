@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {BOOK_SPREADS, BookPage, StoryLine} from '../data/bookContent';
+import {getCachedVoiceBlob, saveVoiceBlob} from './offlineStore';
 
 export type NarrationStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 export type VoiceId = 'warm' | 'cozy';
@@ -21,7 +22,6 @@ interface NarrationResult {
 }
 
 function estimateLineWeights(title: string | undefined, lines: StoryLine[]) {
-  // Title takes an initial weight slice so line 0 aligns cleanly after the title is spoken
   const titleWeight = title ? Math.max(12, title.length * 1.15 + 14) : 0;
   const lineWeights = lines.map((line) => {
     const punctPause = (line.text.match(/[.!?—]/g)?.length ?? 0) * 10;
@@ -51,6 +51,33 @@ export function getNarratablePagesForSpread(spreadIndex: number): BookPage[] {
   return pages;
 }
 
+function pickGentleDeviceVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return null;
+  }
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const preferredNames = [
+    'Samantha',
+    'Karen',
+    'Moira',
+    'Tessa',
+    'Serena',
+    'Victoria',
+    'Google UK English Female',
+    'Microsoft Aria',
+    'Microsoft Jenny',
+    'Natural',
+  ];
+  for (const name of preferredNames) {
+    const match = voices.find(
+      (v) => v.lang.startsWith('en') && v.name.includes(name)
+    );
+    if (match) return match;
+  }
+  return voices.find((v) => v.lang.startsWith('en')) ?? voices[0] ?? null;
+}
+
 export function useNarration({
   voice,
   onPageFinished,
@@ -64,6 +91,9 @@ export function useNarration({
   const [activePage, setActivePage] = useState<BookPage | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speechActiveRef = useRef(false);
+  const speechBaseOffsetRef = useRef(0);
+  const speechTimerRef = useRef<number | null>(null);
   const cacheRef = useRef<Map<string, string>>(new Map());
   const inflightRef = useRef<Map<string, Promise<string>>>(new Map());
   const rafRef = useRef<number | null>(null);
@@ -75,6 +105,21 @@ export function useNarration({
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+    }
+    if (speechTimerRef.current !== null) {
+      window.clearInterval(speechTimerRef.current);
+      speechTimerRef.current = null;
+    }
+  }, []);
+
+  const stopSpeechEngine = useCallback(() => {
+    speechActiveRef.current = false;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore speech cancel issues
+      }
     }
   }, []);
 
@@ -91,22 +136,35 @@ export function useNarration({
       if (existing) return existing;
 
       const promise = (async () => {
-        // 1. Try pre-baked book audio bundled directly in public/assets/audio/
+        // 1. Persistent Offline Cache API (downloaded or previously heard pages)
+        const offlineBlob = await getCachedVoiceBlob(voice, page.id);
+        if (offlineBlob) {
+          const url = URL.createObjectURL(offlineBlob);
+          cacheRef.current.set(key, url);
+          return url;
+        }
+
+        // 2. Pre-baked MP3 bundled directly inside the app
         const bundledPath = `${import.meta.env.BASE_URL}assets/audio/${voice}/${page.id}.mp3`;
         try {
           const localRes = await fetch(bundledPath);
           const contentType = localRes.headers.get('content-type') ?? '';
           if (localRes.ok && contentType.startsWith('audio/')) {
             const blob = await localRes.blob();
+            void saveVoiceBlob(voice, page.id, blob);
             const url = URL.createObjectURL(blob);
             cacheRef.current.set(key, url);
             return url;
           }
         } catch {
-          // Fall through to live TTS endpoint if bundled audio is absent
+          // Fall through to live TTS endpoint
         }
 
-        // 2. Live server-side TTS fallback (requires Express backend)
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('OFFLINE_NO_CACHED_VOICE');
+        }
+
+        // 3. Live server-side TTS fallback (saves persistently to offline cache)
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -114,10 +172,10 @@ export function useNarration({
         });
 
         if (!res.ok) {
-          let message =
-            res.status === 404 || res.status === 405
-              ? 'Live voice generation needs the Node server (static GitHub Pages only plays pre-bundled audio).'
-              : 'Could not load voice narration.';
+          if (res.status === 404 || res.status === 405) {
+            throw new Error('OFFLINE_NO_CACHED_VOICE');
+          }
+          let message = 'Could not load voice narration.';
           try {
             const payload = (await res.json()) as {error?: string};
             if (payload?.error) message = payload.error;
@@ -128,6 +186,7 @@ export function useNarration({
         }
 
         const blob = await res.blob();
+        void saveVoiceBlob(voice, page.id, blob);
         const url = URL.createObjectURL(blob);
         cacheRef.current.set(key, url);
         return url;
@@ -158,6 +217,7 @@ export function useNarration({
   const stop = useCallback(() => {
     playSeqRef.current += 1;
     stopRaf();
+    stopSpeechEngine();
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -165,15 +225,115 @@ export function useNarration({
     setStatus('idle');
     setProgress(0);
     setActivePage(null);
-  }, [stopRaf]);
+  }, [stopRaf, stopSpeechEngine]);
 
   const pause = useCallback(() => {
     stopRaf();
+    if (
+      speechActiveRef.current &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window
+    ) {
+      try {
+        window.speechSynthesis.pause();
+      } catch {
+        // Ignore
+      }
+      setStatus('paused');
+      return;
+    }
     if (audioRef.current && !audioRef.current.paused) {
       audioRef.current.pause();
       setStatus('paused');
     }
   }, [stopRaf]);
+
+  const playWithOfflineDeviceVoice = useCallback(
+    (page: BookPage, seq: number, startRatio = 0) => {
+      if (
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window) ||
+        !page.narrationText
+      ) {
+        setError(
+          'This page is not downloaded yet. Connect once or tap Offline to download all voices.'
+        );
+        setStatus('error');
+        return;
+      }
+
+      stopSpeechEngine();
+      const fullText = page.narrationText;
+      const sliceIdx = Math.max(
+        0,
+        Math.min(fullText.length - 1, Math.floor(startRatio * fullText.length))
+      );
+      const spokenText = startRatio > 0 ? fullText.slice(sliceIdx) : fullText;
+
+      const utterance = new SpeechSynthesisUtterance(spokenText);
+      const chosen = pickGentleDeviceVoice();
+      if (chosen) utterance.voice = chosen;
+      utterance.rate = 0.91;
+      utterance.pitch = 1.03;
+
+      speechActiveRef.current = true;
+      speechBaseOffsetRef.current = startRatio;
+
+      const estimatedDurationMs = Math.max(2500, spokenText.length * 68);
+      const startTime = performance.now();
+
+      utterance.onboundary = (e) => {
+        if (seq !== playSeqRef.current || !speechActiveRef.current) return;
+        const localRatio = Math.min(
+          1,
+          (e.charIndex ?? 0) / Math.max(1, spokenText.length)
+        );
+        setProgress(
+          Math.min(1, startRatio + localRatio * (1 - startRatio))
+        );
+      };
+
+      utterance.onend = () => {
+        if (seq !== playSeqRef.current || !speechActiveRef.current) return;
+        speechActiveRef.current = false;
+        stopRaf();
+        setProgress(1);
+        setStatus('idle');
+        onFinishedRef.current?.(page.id);
+      };
+
+      utterance.onerror = () => {
+        if (seq !== playSeqRef.current || !speechActiveRef.current) return;
+        speechActiveRef.current = false;
+        stopRaf();
+        setStatus('error');
+        setError('Offline narration was interrupted.');
+      };
+
+      setStatus('playing');
+      setProgress(startRatio);
+      window.speechSynthesis.speak(utterance);
+
+      // Gentle fallback progress tick in case platform doesn't emit word boundaries
+      speechTimerRef.current = window.setInterval(() => {
+        if (
+          seq !== playSeqRef.current ||
+          !speechActiveRef.current ||
+          window.speechSynthesis.paused
+        ) {
+          return;
+        }
+        const elapsedRatio = Math.min(
+          0.98,
+          (performance.now() - startTime) / estimatedDurationMs
+        );
+        setProgress((prev) =>
+          Math.max(prev, startRatio + elapsedRatio * (1 - startRatio))
+        );
+      }, 180);
+    },
+    [stopRaf, stopSpeechEngine]
+  );
 
   const playPage = useCallback(
     async (page: BookPage) => {
@@ -181,6 +341,7 @@ export function useNarration({
 
       const seq = ++playSeqRef.current;
       stopRaf();
+      stopSpeechEngine();
       if (audioRef.current) {
         audioRef.current.pause();
       }
@@ -221,28 +382,52 @@ export function useNarration({
         startProgressLoop();
       } catch (err) {
         if (seq !== playSeqRef.current) return;
-        const msg =
-          err instanceof Error ? err.message : 'Unable to narrate this page.';
-        setError(msg);
+        const msg = err instanceof Error ? err.message : String(err);
+        // If offline or server unavailable and not cached yet, use device storyteller seamlessly
+        if (
+          msg === 'OFFLINE_NO_CACHED_VOICE' ||
+          (typeof navigator !== 'undefined' && !navigator.onLine)
+        ) {
+          playWithOfflineDeviceVoice(page, seq, 0);
+          return;
+        }
+        setError(msg || 'Unable to narrate this page.');
         setStatus('error');
       }
     },
-    [fetchAudioUrl, startProgressLoop, stopRaf]
+    [
+      fetchAudioUrl,
+      playWithOfflineDeviceVoice,
+      startProgressLoop,
+      stopRaf,
+      stopSpeechEngine,
+    ]
   );
 
   const togglePlay = useCallback(
     (page: BookPage) => {
       if (activePage?.id === page.id) {
-        if (status === 'playing' && audioRef.current) {
+        if (status === 'playing') {
           pause();
           return;
         }
-        if (status === 'paused' && audioRef.current) {
-          void audioRef.current.play().then(() => {
+        if (status === 'paused') {
+          if (
+            speechActiveRef.current &&
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window
+          ) {
+            window.speechSynthesis.resume();
             setStatus('playing');
-            startProgressLoop();
-          });
-          return;
+            return;
+          }
+          if (audioRef.current) {
+            void audioRef.current.play().then(() => {
+              setStatus('playing');
+              startProgressLoop();
+            });
+            return;
+          }
         }
       }
       void playPage(page);
@@ -257,7 +442,17 @@ export function useNarration({
       const {ranges} = estimateLineWeights(page.title, lines);
       const targetRatio = ranges[lineIndex]?.start ?? 0;
 
-      if (activePage?.id === page.id && audioRef.current && audioRef.current.duration > 0) {
+      if (activePage?.id === page.id && speechActiveRef.current) {
+        const seq = ++playSeqRef.current;
+        playWithOfflineDeviceVoice(page, seq, targetRatio);
+        return;
+      }
+
+      if (
+        activePage?.id === page.id &&
+        audioRef.current &&
+        audioRef.current.duration > 0
+      ) {
         audioRef.current.currentTime = targetRatio * audioRef.current.duration;
         setProgress(targetRatio);
         if (audioRef.current.paused) {
@@ -268,7 +463,7 @@ export function useNarration({
       } else {
         await playPage(page);
         const audio = audioRef.current;
-        if (audio) {
+        if (audio && !speechActiveRef.current) {
           const applySeek = () => {
             if (audio.duration > 0) {
               audio.currentTime = targetRatio * audio.duration;
@@ -283,7 +478,7 @@ export function useNarration({
         }
       }
     },
-    [activePage?.id, playPage, startProgressLoop]
+    [activePage?.id, playPage, playWithOfflineDeviceVoice, startProgressLoop]
   );
 
   const prefetchSpread = useCallback(
@@ -298,7 +493,6 @@ export function useNarration({
     [fetchAudioUrl]
   );
 
-  // Stop narration when voice changes so new voice takes effect cleanly
   useEffect(() => {
     stop();
   }, [voice, stop]);
@@ -306,6 +500,7 @@ export function useNarration({
   useEffect(() => {
     return () => {
       stopRaf();
+      stopSpeechEngine();
       if (audioRef.current) {
         audioRef.current.pause();
       }
@@ -313,11 +508,15 @@ export function useNarration({
         URL.revokeObjectURL(url);
       }
     };
-  }, [stopRaf]);
+  }, [stopRaf, stopSpeechEngine]);
 
   const {activeLineIndex, activeCue, reachedCues} = useMemo(() => {
     const reached = new Set<string>();
-    if (!activePage || !activePage.lines || (status !== 'playing' && status !== 'paused')) {
+    if (
+      !activePage ||
+      !activePage.lines ||
+      (status !== 'playing' && status !== 'paused')
+    ) {
       return {activeLineIndex: -1, activeCue: null, reachedCues: reached};
     }
 
