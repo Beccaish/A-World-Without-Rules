@@ -1,0 +1,6 @@
+{
+  "name": "A World Without Rules",
+  "description": "An interactive 3D illustrated storybook experience of A World Without Rules by R.M. Isherwood, featuring physics-based page turns, living illustrations, and gentle voice narration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

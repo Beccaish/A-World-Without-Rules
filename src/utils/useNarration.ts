@@ -1,0 +1,362 @@
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {BOOK_SPREADS, BookPage, StoryLine} from '../data/bookContent';
+
+export type NarrationStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+export type VoiceId = 'warm' | 'cozy';
+
+interface NarrationResult {
+  status: NarrationStatus;
+  error: string | null;
+  progress: number;
+  activePageId: string | null;
+  activeLineIndex: number;
+  activeCue: string | null;
+  reachedCues: Set<string>;
+  togglePlay: (page: BookPage) => void;
+  playPage: (page: BookPage) => void;
+  pause: () => void;
+  stop: () => void;
+  seekToLine: (page: BookPage, lineIndex: number) => void;
+  prefetchSpread: (spreadIndex: number) => void;
+}
+
+function estimateLineWeights(title: string | undefined, lines: StoryLine[]) {
+  // Title takes an initial weight slice so line 0 aligns cleanly after the title is spoken
+  const titleWeight = title ? Math.max(12, title.length * 1.15 + 14) : 0;
+  const lineWeights = lines.map((line) => {
+    const punctPause = (line.text.match(/[.!?—]/g)?.length ?? 0) * 10;
+    const breakPause = line.paragraphBreak ? 8 : 0;
+    return Math.max(14, line.text.length + punctPause + breakPause);
+  });
+  const totalWeight =
+    titleWeight + lineWeights.reduce((acc, w) => acc + w, 0);
+
+  let cursor = titleWeight;
+  const ranges = lineWeights.map((w) => {
+    const start = cursor / totalWeight;
+    cursor += w;
+    const end = cursor / totalWeight;
+    return {start, end};
+  });
+
+  return {titleEndRatio: titleWeight / totalWeight, ranges};
+}
+
+export function getNarratablePagesForSpread(spreadIndex: number): BookPage[] {
+  const spread = BOOK_SPREADS[spreadIndex];
+  if (!spread) return [];
+  const pages: BookPage[] = [];
+  if (spread.left?.narrationText) pages.push(spread.left);
+  if (spread.right?.narrationText) pages.push(spread.right);
+  return pages;
+}
+
+export function useNarration({
+  voice,
+  onPageFinished,
+}: {
+  voice: VoiceId;
+  onPageFinished?: (finishedPageId: string) => void;
+}): NarrationResult {
+  const [status, setStatus] = useState<NarrationStatus>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [activePage, setActivePage] = useState<BookPage | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const cacheRef = useRef<Map<string, string>>(new Map());
+  const inflightRef = useRef<Map<string, Promise<string>>>(new Map());
+  const rafRef = useRef<number | null>(null);
+  const playSeqRef = useRef(0);
+  const onFinishedRef = useRef(onPageFinished);
+  onFinishedRef.current = onPageFinished;
+
+  const stopRaf = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const fetchAudioUrl = useCallback(
+    async (page: BookPage): Promise<string> => {
+      if (!page.narrationText) {
+        throw new Error('This page has no narration text.');
+      }
+      const key = `${voice}:${page.id}:${page.narrationText}`;
+      const cached = cacheRef.current.get(key);
+      if (cached) return cached;
+
+      const existing = inflightRef.current.get(key);
+      if (existing) return existing;
+
+      const promise = (async () => {
+        // 1. Try pre-baked book audio bundled directly in public/assets/audio/
+        const bundledPath = `/assets/audio/${voice}/${page.id}.mp3`;
+        try {
+          const localRes = await fetch(bundledPath);
+          const contentType = localRes.headers.get('content-type') ?? '';
+          if (localRes.ok && contentType.startsWith('audio/')) {
+            const blob = await localRes.blob();
+            const url = URL.createObjectURL(blob);
+            cacheRef.current.set(key, url);
+            return url;
+          }
+        } catch {
+          // Fall through to live TTS endpoint if bundled audio is absent
+        }
+
+        // 2. Live server-side TTS fallback (e.g. alternate voice persona)
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({text: page.narrationText, voice}),
+        });
+
+        if (!res.ok) {
+          let message = 'Could not load voice narration.';
+          try {
+            const payload = (await res.json()) as {error?: string};
+            if (payload?.error) message = payload.error;
+          } catch {
+            // Keep default message
+          }
+          throw new Error(message);
+        }
+
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        cacheRef.current.set(key, url);
+        return url;
+      })();
+
+      inflightRef.current.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        inflightRef.current.delete(key);
+      }
+    },
+    [voice]
+  );
+
+  const startProgressLoop = useCallback(() => {
+    stopRaf();
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused && audio.duration > 0) {
+        setProgress(Math.min(1, audio.currentTime / audio.duration));
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }, [stopRaf]);
+
+  const stop = useCallback(() => {
+    playSeqRef.current += 1;
+    stopRaf();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    setStatus('idle');
+    setProgress(0);
+    setActivePage(null);
+  }, [stopRaf]);
+
+  const pause = useCallback(() => {
+    stopRaf();
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+      setStatus('paused');
+    }
+  }, [stopRaf]);
+
+  const playPage = useCallback(
+    async (page: BookPage) => {
+      if (!page.narrationText) return;
+
+      const seq = ++playSeqRef.current;
+      stopRaf();
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+
+      setError(null);
+      setActivePage(page);
+      setProgress(0);
+      setStatus('loading');
+
+      try {
+        const url = await fetchAudioUrl(page);
+        if (seq !== playSeqRef.current) return;
+
+        const audio = new Audio(url);
+        audioRef.current = audio;
+
+        audio.onended = () => {
+          if (seq !== playSeqRef.current) return;
+          stopRaf();
+          setProgress(1);
+          setStatus('idle');
+          onFinishedRef.current?.(page.id);
+        };
+
+        audio.onerror = () => {
+          if (seq !== playSeqRef.current) return;
+          stopRaf();
+          setStatus('error');
+          setError('Audio playback could not start.');
+        };
+
+        await audio.play();
+        if (seq !== playSeqRef.current) {
+          audio.pause();
+          return;
+        }
+        setStatus('playing');
+        startProgressLoop();
+      } catch (err) {
+        if (seq !== playSeqRef.current) return;
+        const msg =
+          err instanceof Error ? err.message : 'Unable to narrate this page.';
+        setError(msg);
+        setStatus('error');
+      }
+    },
+    [fetchAudioUrl, startProgressLoop, stopRaf]
+  );
+
+  const togglePlay = useCallback(
+    (page: BookPage) => {
+      if (activePage?.id === page.id) {
+        if (status === 'playing' && audioRef.current) {
+          pause();
+          return;
+        }
+        if (status === 'paused' && audioRef.current) {
+          void audioRef.current.play().then(() => {
+            setStatus('playing');
+            startProgressLoop();
+          });
+          return;
+        }
+      }
+      void playPage(page);
+    },
+    [activePage?.id, pause, playPage, startProgressLoop, status]
+  );
+
+  const seekToLine = useCallback(
+    async (page: BookPage, lineIndex: number) => {
+      const lines = page.lines ?? [];
+      if (lineIndex < 0 || lineIndex >= lines.length) return;
+      const {ranges} = estimateLineWeights(page.title, lines);
+      const targetRatio = ranges[lineIndex]?.start ?? 0;
+
+      if (activePage?.id === page.id && audioRef.current && audioRef.current.duration > 0) {
+        audioRef.current.currentTime = targetRatio * audioRef.current.duration;
+        setProgress(targetRatio);
+        if (audioRef.current.paused) {
+          await audioRef.current.play();
+          setStatus('playing');
+          startProgressLoop();
+        }
+      } else {
+        await playPage(page);
+        const audio = audioRef.current;
+        if (audio) {
+          const applySeek = () => {
+            if (audio.duration > 0) {
+              audio.currentTime = targetRatio * audio.duration;
+              setProgress(targetRatio);
+            }
+          };
+          if (audio.readyState >= 1) {
+            applySeek();
+          } else {
+            audio.addEventListener('loadedmetadata', applySeek, {once: true});
+          }
+        }
+      }
+    },
+    [activePage?.id, playPage, startProgressLoop]
+  );
+
+  const prefetchSpread = useCallback(
+    (spreadIndex: number) => {
+      const pages = getNarratablePagesForSpread(spreadIndex);
+      if (pages[0]) {
+        void fetchAudioUrl(pages[0]).catch(() => {
+          // Silent background prefetch
+        });
+      }
+    },
+    [fetchAudioUrl]
+  );
+
+  // Stop narration when voice changes so new voice takes effect cleanly
+  useEffect(() => {
+    stop();
+  }, [voice, stop]);
+
+  useEffect(() => {
+    return () => {
+      stopRaf();
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      for (const url of cacheRef.current.values()) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [stopRaf]);
+
+  const {activeLineIndex, activeCue, reachedCues} = useMemo(() => {
+    const reached = new Set<string>();
+    if (!activePage || !activePage.lines || (status !== 'playing' && status !== 'paused')) {
+      return {activeLineIndex: -1, activeCue: null, reachedCues: reached};
+    }
+
+    const {titleEndRatio, ranges} = estimateLineWeights(
+      activePage.title,
+      activePage.lines
+    );
+
+    if (progress < titleEndRatio * 0.92) {
+      return {activeLineIndex: -1, activeCue: null, reachedCues: reached};
+    }
+
+    let idx = activePage.lines.length - 1;
+    for (let i = 0; i < ranges.length; i++) {
+      if (progress <= ranges[i].end) {
+        idx = i;
+        break;
+      }
+    }
+
+    for (let i = 0; i <= idx; i++) {
+      const cue = activePage.lines[i]?.cue;
+      if (cue) reached.add(cue);
+    }
+
+    const cue = activePage.lines[idx]?.cue ?? null;
+    return {activeLineIndex: idx, activeCue: cue, reachedCues: reached};
+  }, [activePage, progress, status]);
+
+  return {
+    status,
+    error,
+    progress,
+    activePageId: activePage?.id ?? null,
+    activeLineIndex,
+    activeCue,
+    reachedCues,
+    togglePlay,
+    playPage,
+    pause,
+    stop,
+    seekToLine,
+    prefetchSpread,
+  };
+}

@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-serif: "Lora", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  --color-desk: #1f1916;
+  --color-desk-warm: #2c221c;
+  --color-paper: #faf6ed;
+  --color-paper-warm: #f3ecdc;
+  --color-ink: #241f1b;
+  --color-ink-muted: #6e645b;
+  --color-gold: #b4823e;
+  --color-terracotta: #9c4a2e;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--color-desk);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+}
+
+/* Subtle paper grain & warm reading table texture */
+.reading-desk-bg {
+  background:
+    radial-gradient(ellipse 75% 60% at 50% 42%, rgba(92, 69, 50, 0.42) 0%, rgba(35, 27, 23, 0.92) 72%, #18120f 100%);
+}
+
+.paper-surface {
+  background-color: var(--color-paper);
+  background-image:
+    radial-gradient(circle at 22% 18%, rgba(255, 253, 248, 0.7) 0%, transparent 55%),
+    radial-gradient(circle at 80% 82%, rgba(226, 212, 185, 0.25) 0%, transparent 60%);
+}
+
+/* Spine gutter crease on left and right pages */
+.gutter-shadow-left {
+  background: linear-gradient(
+    to left,
+    rgba(36, 28, 22, 0.22) 0%,
+    rgba(36, 28, 22, 0.08) 28%,
+    rgba(36, 28, 22, 0.02) 65%,
+    transparent 100%
+  );
+}
+
+.gutter-shadow-right {
+  background: linear-gradient(
+    to right,
+    rgba(36, 28, 22, 0.2) 0%,
+    rgba(36, 28, 22, 0.07) 26%,
+    rgba(36, 28, 22, 0.02) 60%,
+    transparent 100%
+  );
+}
+
+/* Preserve 3D stage helpers */
+.book-stage-3d {
+  perspective: 2400px;
+  perspective-origin: 50% 48%;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.book-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 102, 84, 0.38) transparent;
+}
+
+.book-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.book-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.book-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(120, 102, 84, 0.35);
+  border-radius: 9999px;
+}
+
+.book-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 102, 84, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .book-stage-3d * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
