@@ -92,7 +92,7 @@ export function useNarration({
 
       const promise = (async () => {
         // 1. Try pre-baked book audio bundled directly in public/assets/audio/
-        const bundledPath = `/assets/audio/${voice}/${page.id}.mp3`;
+        const bundledPath = `${import.meta.env.BASE_URL}assets/audio/${voice}/${page.id}.mp3`;
         try {
           const localRes = await fetch(bundledPath);
           const contentType = localRes.headers.get('content-type') ?? '';
@@ -106,7 +106,7 @@ export function useNarration({
           // Fall through to live TTS endpoint if bundled audio is absent
         }
 
-        // 2. Live server-side TTS fallback (e.g. alternate voice persona)
+        // 2. Live server-side TTS fallback (requires Express backend)
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -114,7 +114,10 @@ export function useNarration({
         });
 
         if (!res.ok) {
-          let message = 'Could not load voice narration.';
+          let message =
+            res.status === 404 || res.status === 405
+              ? 'Live voice generation needs the Node server (static GitHub Pages only plays pre-bundled audio).'
+              : 'Could not load voice narration.';
           try {
             const payload = (await res.json()) as {error?: string};
             if (payload?.error) message = payload.error;
