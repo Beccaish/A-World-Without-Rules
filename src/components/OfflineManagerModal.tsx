@@ -166,7 +166,7 @@ export function OfflineManagerModal({
                   {offlineProgress.currentLabel && isDownloading
                     ? offlineProgress.currentLabel
                     : offlineProgress.message ||
-                      'Saved pages play the warm storyteller voice offline. Any unsaved pages fall back to your device voice automatically.'}
+                      'Saved pages play the warm storyteller voice offline without changing voices.'}
                 </p>
               </div>
 

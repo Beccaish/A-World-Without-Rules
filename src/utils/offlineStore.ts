@@ -1,7 +1,7 @@
 import {BOOK_SPREADS, BookPage} from '../data/bookContent';
 
 export const BOOK_CACHE_NAME = 'awr-offline-book-v1';
-export const VOICE_CACHE_NAME = 'awr-offline-voice-v1';
+export const VOICE_CACHE_NAME = 'awr-offline-voice-v2';
 
 export interface OfflineProgress {
   phase: 'idle' | 'book' | 'voice' | 'done' | 'paused' | 'error';
@@ -276,7 +276,7 @@ export async function downloadBookForOffline({
     message:
       rateLimitedMsg ??
       (serverUnavailable
-        ? 'Book, illustrations & activity pages are saved offline. Built-in device narration will read any remaining pages offline.'
+        ? 'Book, illustrations, activities & saved storyteller pages are ready for offline reading.'
         : voiceCached >= pages.length
           ? 'All storybook pages, illustrations, activities, and storyteller voice audio are saved for offline reading.'
           : undefined),

@@ -60,6 +60,13 @@ function formatStorytellerScript(rawText: string): string {
 function parseFriendlyTtsError(err: unknown): {status: number; message: string} {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('quota')) {
+    if (raw.includes('PerDay') || raw.includes('per day')) {
+      return {
+        status: 429,
+        message:
+          'Daily free-tier voice quota reached for remaining uncached pages. You can check your key or upgrade billing in Settings > Secrets, or listen to saved pages anytime.',
+      };
+    }
     const retryMatch = raw.match(/retry in\s+([\d.]+)s/i);
     const secs = retryMatch ? Math.ceil(Number(retryMatch[1])) : 30;
     return {
@@ -86,8 +93,12 @@ function extractRetrySeconds(err: unknown): number | null {
   ) {
     return null;
   }
+  // Never sleep-wait on daily quota caps
+  if (raw.includes('PerDay') || raw.includes('per day')) {
+    return null;
+  }
   const retryMatch = raw.match(/retry in\s+([\d.]+)s/i);
-  return retryMatch ? Math.ceil(Number(retryMatch[1])) : 20;
+  return retryMatch ? Math.ceil(Number(retryMatch[1])) : null;
 }
 
 async function callTtsModel(
@@ -143,25 +154,10 @@ async function generateTtsWav(
     return await callTtsModel('gemini-3.8-flash-lite-tts', script, profile);
   } catch (err) {
     const retrySecs = extractRetrySeconds(err);
-    const msg = err instanceof Error ? err.message : String(err);
-
-    // Try secondary TTS model once if primary was rate-limited or unavailable
-    if (retrySecs !== null || msg.includes('404')) {
-      try {
-        return await callTtsModel('gemini-3.8-flash-tts', script, profile);
-      } catch (fallbackErr) {
-        const fallbackRetry = extractRetrySeconds(fallbackErr);
-        // If cooldown is short (<= 24s), wait cleanly and retry primary once
-        if (fallbackRetry !== null && fallbackRetry <= 24) {
-          await sleep((fallbackRetry + 1) * 1000);
-          return await callTtsModel(
-            'gemini-3.8-flash-lite-tts',
-            script,
-            profile
-          );
-        }
-        throw fallbackErr;
-      }
+    // Keep the exact same TTS model & voice so narration never changes tone mid-book
+    if (retrySecs !== null && retrySecs <= 24) {
+      await sleep((retrySecs + 1) * 1000);
+      return await callTtsModel('gemini-3.8-flash-lite-tts', script, profile);
     }
     throw err;
   }
@@ -206,7 +202,7 @@ async function startServer() {
       const script = formatStorytellerScript(text);
       const cacheKey = crypto
         .createHash('sha256')
-        .update(`v2:${profile.voiceName}:${script}`)
+        .update(`v3:${profile.voiceName}:${script}`)
         .digest('hex');
 
       const memCached = memoryAudioCache.get(cacheKey);
